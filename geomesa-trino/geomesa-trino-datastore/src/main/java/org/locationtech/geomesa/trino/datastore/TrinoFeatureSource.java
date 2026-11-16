@@ -255,8 +255,7 @@ class TrinoFeatureSource extends ContentFeatureSource {
         DelegatedIdentity user = user();
         VisibilityContext vis = visibility(user);
         String whereWithVis = combineWhere(where, vis == null ? null : vis.conjunct());
-        String sql = String.format("SELECT COUNT(*) FROM %s.%s.%s%s",
-            escapeQuotes(trinoStore.catalog()), escapeQuotes(trinoStore.trinoSchema()), escapeQuotes(trinoStore.getTableName(typeName)), whereWithVis);
+        String sql = String.format("SELECT COUNT(*) FROM %s%s", trinoStore.tableRelation(typeName), whereWithVis);
         try (Connection conn = trinoStore.connect(user);
              Statement stmt = conn.createStatement();
              ResultSet rs = stmt.executeQuery(sql)) {
@@ -317,8 +316,8 @@ class TrinoFeatureSource extends ContentFeatureSource {
         String sql = String.format(
             "SELECT MIN(%1$s.xmin), MIN(%1$s.ymin)," +
             " MAX(%1$s.xmax), MAX(%1$s.ymax)" +
-            " FROM %2$s.%3$s.%4$s%5$s",
-            escapeQuotes(bboxCol), escapeQuotes(trinoStore.catalog()), escapeQuotes(trinoStore.trinoSchema()), escapeQuotes(trinoStore.getTableName(typeName)), where);
+            " FROM %2$s%3$s",
+            escapeQuotes(bboxCol), trinoStore.tableRelation(typeName), where);
         try (Connection conn = trinoStore.connect(user);
              Statement stmt = conn.createStatement();
              ResultSet rs = stmt.executeQuery(sql)) {
@@ -412,8 +411,8 @@ class TrinoFeatureSource extends ContentFeatureSource {
         // after the SQL, so a SQL LIMIT could truncate rows before they're evaluated
         long cap = effectiveLimit(query);
         String limit = cap < 0 || split.residual != null ? "" : " LIMIT " + cap;
-        String sql = String.format("SELECT %s FROM %s.%s.%s%s%s%s",
-            cols, escapeQuotes(trinoStore.catalog()), escapeQuotes(trinoStore.trinoSchema()), escapeQuotes(trinoStore.getTableName(typeName)), where, orderBy, limit);
+        String sql = String.format("SELECT %s FROM %s%s%s%s",
+            cols, trinoStore.tableRelation(typeName), where, orderBy, limit);
         Connection conn;
         try {
             conn = trinoStore.connect(user);
@@ -684,6 +683,7 @@ class TrinoFeatureSource extends ContentFeatureSource {
      */
     private boolean refreshSchemaIfDrifted() {
         String typeName = entry.getName().getLocalPart();
+        if (trinoStore.snapshot(typeName) != null) return false;
         try {
             SimpleFeatureType fresh = new TrinoSchemaDiscovery(trinoStore).discover(typeName, trinoStore.getTableName(typeName));
             if (!schemaDrifted(getSchema(), fresh)) {

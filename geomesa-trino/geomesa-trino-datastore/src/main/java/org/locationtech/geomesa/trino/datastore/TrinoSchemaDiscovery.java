@@ -57,6 +57,11 @@ class TrinoSchemaDiscovery {
     }
 
     SimpleFeatureType discover(String typeName, String tableName) throws IOException {
+        TrinoSnapshot snapshot = store.snapshot(typeName);
+        if (snapshot != null) {
+            SimpleFeatureType schema = snapshot.schema();
+            return schema;
+        }
         SimpleFeatureTypeBuilder tb = new SimpleFeatureTypeBuilder();
         tb.setName(typeName);
         tb.setNamespaceURI(store.getNamespaceURI());

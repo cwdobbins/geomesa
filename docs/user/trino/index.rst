@@ -24,5 +24,6 @@ Parquet on S3-compatible object storage.
     connector_config
     runtime_config
     query_config
+    snapshots
     commandline
     security

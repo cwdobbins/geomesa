@@ -83,6 +83,44 @@ public class TrinoDataStore extends ContentDataStore implements HasAuthorization
     private String groupsHeader;
     private String authsHeader;
 
+    private Map<String, TrinoSnapshot> snapshots = Map.of();
+    private Closeable snapshotResource;
+
+    /** Configure a dedicated snapshot-only store before its first metadata/query access. */
+    public void configureSnapshots(Map<String, TrinoSnapshot> bindings) { configureSnapshots(bindings, null); }
+
+    /** Transfers ownership of a shared metadata client after successful configuration. */
+    public void configureSnapshots(Map<String, TrinoSnapshot> bindings, Closeable resource) {
+        synchronized (typeNamesLock) {
+            if (cachedTypeNames != null || !snapshots.isEmpty() || bindings.isEmpty()) {
+                throw new IllegalStateException("Snapshot bindings must be configured once before discovery");
+            }
+            bindings.forEach((name, snapshot) -> {
+                if (!name.equals(snapshotSchemaName(snapshot))) {
+                    throw new IllegalArgumentException("Snapshot schema name must match its exposed type name");
+                }
+            });
+            snapshots = Map.copyOf(bindings);
+            snapshotResource = resource;
+        }
+    }
+
+    private static String snapshotSchemaName(TrinoSnapshot snapshot) {
+        try { return snapshot.schema().getTypeName(); }
+        catch (IOException e) { throw new IllegalArgumentException("Snapshot binding is unavailable", e); }
+    }
+
+    public TrinoSnapshot snapshot(String typeName) { return snapshots.get(typeName); }
+
+    String tableRelation(String typeName) throws IOException {
+        TrinoSnapshot snapshot = snapshots.get(typeName);
+        if (snapshot != null) snapshot.validate();
+        String table = snapshot == null ? getTableName(typeName) : snapshot.table();
+        if (table == null) throw new IOException("Feature table is unavailable");
+        return escapeQuotes(catalog) + "." + escapeQuotes(trinoSchema) + "." + escapeQuotes(table)
+            + (snapshot == null ? "" : " FOR VERSION AS OF " + snapshot.snapshotId());
+    }
+
     private final Object typeNamesLock = new Object();
     private Map<String, String> cachedTypeNames;
     private long cachedTypeNamesExpiry = 0L;
@@ -221,8 +259,10 @@ public class TrinoDataStore extends ContentDataStore implements HasAuthorization
     /** Closes all pooled connections. */
     @Override
     public void dispose() {
+        final Closeable resource;
+        synchronized (typeNamesLock) { resource = snapshotResource; snapshotResource = null; }
         // noinspection EmptyTryBlock
-        try (pool; registry) {
+        try (pool; registry; resource) {
             // just use try for auto close
         } catch (IOException e) {
             LOG.error("Error disposing data store:", e);
@@ -304,6 +344,14 @@ public class TrinoDataStore extends ContentDataStore implements HasAuthorization
     }
 
     private Map<String, String> queryTypeNames() throws IOException {
+        if (!snapshots.isEmpty()) {
+            Map<String, String> names = new TreeMap<>();
+            for (var binding : snapshots.entrySet()) {
+                binding.getValue().validate();
+                names.put(binding.getKey(), binding.getValue().table());
+            }
+            return Collections.unmodifiableMap(names);
+        }
         String sql = "SELECT table_name FROM " + escapeQuotes(catalog)
             + ".information_schema.tables WHERE table_schema = ? AND table_type = 'BASE TABLE'";
         List<String> tableNames = new ArrayList<>();
